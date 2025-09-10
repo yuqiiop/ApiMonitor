@@ -1,6 +1,6 @@
 #include<stdio.h>
 #include "ApiMonitor.h"
-#include <windows.h>
+#include <Windows.h>
 void SaveIconAsBitmap(HICON hIcon, const char* outputPath) {
     ICONINFO iconInfo;
     GetIconInfo(hIcon, &iconInfo);
@@ -37,30 +37,28 @@ void SaveIconAsBitmap(HICON hIcon, const char* outputPath) {
     DeleteObject(iconInfo.hbmMask);
 }
 
-int main() {
-    InitProcessInfo();
-
-    WCHAR info[256] = {0};
-    HICON hIcon = NULL;
-    while (GetNextProcessInfo(info, &hIcon)) {
-        if (hIcon) {
-            wprintf(L"%ls\n", info);
-            DestroyIcon(hIcon);
-            memset(info, 0, 256);
+VOID AnalysisFuncInfo() {
+    if (!g_DllList) return;
+    PDllInfo pTemp = g_DllList;
+    for (DWORD i = 0; i < g_DllCount; i++) {
+        printf("Dll Name : %ls\n", pTemp->Name);
+        PFuncInfo pFuncInfo = pTemp->FuncList;
+        for (DWORD j = 0; j < pTemp->FuncCount; j++) {
+            printf("Func Name : %s\n", pFuncInfo->Name);
+            printf("Func Address : %p\n", pFuncInfo->Address);
+            printf("Func First Asm : 0x%02x\n", pFuncInfo->FirstAsm);
+            pFuncInfo++;
         }
+        pTemp = pTemp->Next;
     }
-    CleanProcessInfo();
-
-
+}
+int main() {
     wprintf(L"Please input process id: ");
     DWORD processId;
     scanf_s("%d", &processId);
     InitModuleInfo(processId);
-    while (GetNextModuleInfo(info)) {
-        wprintf(L"%ls\n", info);
-        memset(info, 0, 256);
-    }
-    CleanModuleInfo();
+    AnalysisFuncInfo();
+    return 0;
 }
 
 

@@ -11,6 +11,28 @@
     #define MYDLL_API       // Linux/macOS 不需要特殊修饰
 #endif
 
+typedef struct _FuncInfo {
+    CHAR Name[64];
+    BYTE FirstAsm;
+    BYTE HookStatus;   // 0 = 未Hook, 1 = 已Hook
+    ULONG_PTR Address;
+} FuncInfo, *PFuncInfo;
+
+typedef struct _DllInfo {
+    WCHAR Name[64];
+    ULONG_PTR BaseAddr;
+    DWORD Size;
+    DWORD FuncCount;
+    FuncInfo * FuncList;
+    struct _DllInfo * Next;
+}DllInfo, *PDllInfo;
+
+extern API PDllInfo g_DllList;
+extern API DWORD g_DllCount;
+
+//Init Dll
+API VOID InitDll(PROC CallBack);
+
 //process info
 API BOOL InitProcessInfo();
 API BOOL CleanProcessInfo();
@@ -19,5 +41,3 @@ API BOOL GetNextProcessInfo(WCHAR * info, HICON * hIcon);
 
 //module info
 API BOOL InitModuleInfo(DWORD processId);
-API BOOL GetNextModuleInfo(WCHAR * moduleInfo);
-API BOOL CleanModuleInfo();
