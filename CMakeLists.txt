@@ -1,12 +1,12 @@
-cmake_minimum_required(VERSION 4.0)
+cmake_minimum_required(VERSION 3.15)
 project(ApiMonitor C)
 
 add_compile_options("/utf-8")
 
 set(BASE_DIR E:\\SuperCodes\\CDEV\\console\\ApiMonitor) #设置项目根目录
 
-set(EXECUTABLE_OUTPUT_PATH ${BASE_DIR}/build)
-set(LIBRARY_OUTPUT_PATH ${BASE_DIR}/build)
+set(EXECUTABLE_OUTPUT_PATH ${BASE_DIR}/bin)
+set(LIBRARY_OUTPUT_PATH ${BASE_DIR}/bin)
 
 set(CMAKE_C_STANDARD 17)
 

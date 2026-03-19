@@ -39,6 +39,7 @@ extern API DWORD g_DllCount;
 
 //Init Dll
 API VOID InitDll(PROC CallBack);
+API VOID StartMonitor(PROC CallBack);
 
 //process info
 API BOOL InitProcessInfo();
@@ -62,5 +63,6 @@ API DWORD ReadNamePipe(CHAR * data, DWORD size);
 
 //Hook
 API BOOL SetHook(CHAR * DllName, CHAR * FuncName, DWORD pid);
+API BOOL UnSetHook(CHAR * DllName, CHAR * FuncName, DWORD pid);
 
 API PHookList GetHookInfoByAddr(ULONGLONG addr);

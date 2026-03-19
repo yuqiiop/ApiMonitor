@@ -14,6 +14,14 @@ static __forceinline uintptr_t GetThreadRehookAddr() {
     return (uintptr_t)TlsGetValue(g_TlsRehookSlot);
 }
 
+#include <winternl.h>
+
+typedef NTSTATUS (NTAPI *PNT_READ_FILE)(HANDLE, HANDLE, PIO_APC_ROUTINE, PVOID, PIO_STATUS_BLOCK, PVOID, ULONG, PLARGE_INTEGER, PULONG);
+typedef NTSTATUS (NTAPI *PNT_WRITE_FILE)(HANDLE, HANDLE, PIO_APC_ROUTINE, PVOID, PIO_STATUS_BLOCK, PVOID, ULONG, PLARGE_INTEGER, PULONG);
+
+static PNT_READ_FILE pNtReadFile = NULL;
+static PNT_WRITE_FILE pNtWriteFile = NULL;
+
 BOOL ConnectNamePipe() {
     if (NamePipe) {
         CloseHandle(NamePipe);
@@ -29,110 +37,83 @@ BOOL ConnectNamePipe() {
     DWORD mode = PIPE_READMODE_MESSAGE;
     SetNamedPipeHandleState(NamePipe, &mode, NULL, NULL);
     if (NamePipe == INVALID_HANDLE_VALUE) {
-        printf("CreateNamedPipe failed: %lu\n", GetLastError());
         return FALSE;
     }
     return TRUE;
 }
+
 DWORD PipeRead(PVOID buffer, DWORD size) {
-    DWORD read;
-    if (!ReadFile(NamePipe, buffer, size, &read, NULL)) {
-        printf("ReadFile failed: %lu\n", GetLastError());
+    IO_STATUS_BLOCK ioStatus;
+    NTSTATUS status = pNtReadFile(NamePipe, NULL, NULL, NULL, &ioStatus, buffer, size, NULL, NULL);
+    if (status != 0) {
         return FALSE;
     }
-    return read;
+    return (DWORD)ioStatus.Information;
 }
 
 DWORD PipeWrite(PVOID buffer, DWORD size) {
-    DWORD written;
-    if (!WriteFile(NamePipe, buffer, size, &written, NULL)) {
-        printf("WriteFile failed: %lu\n", GetLastError());
+    IO_STATUS_BLOCK ioStatus;
+    NTSTATUS status = pNtWriteFile(NamePipe, NULL, NULL, NULL, &ioStatus, buffer, size, NULL, NULL);
+    if (status != 0) {
         return FALSE;
     }
-    return written;
+    return (DWORD)ioStatus.Information;
 }
 
+LONG NTAPI MY_VECTORED_EXCEPTION_HANDLER(PEXCEPTION_POINTERS ExceptionInfo);
+
 VOID DLlInit() {
+    pNtReadFile = (PNT_READ_FILE)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtReadFile");
+    pNtWriteFile = (PNT_WRITE_FILE)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtWriteFile");
+    g_TlsRehookSlot = TlsAlloc();
     ConnectNamePipe();
+    AddVectoredExceptionHandler(1, MY_VECTORED_EXCEPTION_HANDLER);
 }
 
 LONG NTAPI MY_VECTORED_EXCEPTION_HANDLER(PEXCEPTION_POINTERS ExceptionInfo) {
     DWORD code = ExceptionInfo->ExceptionRecord->ExceptionCode;
 
     if (code == STATUS_BREAKPOINT) {
-        uintptr_t HookedFunc = ExceptionInfo->ContextRecord->Rip;
-
-        // 判断是否命中我们设置的INT3
-        // for (DWORD i = 0; i < g_FuncCount; i++) {
-        //     PFuncInfo pFuncInfo = (PFuncInfo)(g_FuncList + i * sizeof(FuncInfo));
-        //     if (HookedFunc == pFuncInfo->Address) {
-        //         printf("HookedFunc: %s (0x%p)\n", pFuncInfo->Name, (void*)pFuncInfo->Address);
-        //
-        //         // 1) 恢复原始首字节
-        //         DWORD oldProtect;
-        //         if (!VirtualProtect((LPVOID)pFuncInfo->Address, 1, PAGE_EXECUTE_READWRITE, &oldProtect)) {
-        //             printf("VirtualProtect failed: %lu\n", GetLastError());
-        //             return EXCEPTION_CONTINUE_SEARCH;
-        //         }
-        //         *(BYTE*)pFuncInfo->Address = pFuncInfo->FirstAsm;
-        //         FlushInstructionCache(GetCurrentProcess(), (LPCVOID)pFuncInfo->Address, 1);
-        //         DWORD temp;
-        //         VirtualProtect((LPVOID)pFuncInfo->Address, 1, oldProtect, &temp);
-        //
-        //         // 2) 标记当前线程的“待回钩地址”
-        //         SetThreadRehookAddr(pFuncInfo->Address);
-        //
-        //         // 3) 设置单步标志，让CPU只执行“下一条指令”然后产生单步异常
-        //         ExceptionInfo->ContextRecord->EFlags |= 0x100; // TF
-        //
-        //         // 4) 指令指针回到函数开头（执行第一条原始指令）
-        //         ExceptionInfo->ContextRecord->Rip = pFuncInfo->Address;
-        //
-        //         // 暂时视为未Hook（防并发：也可以加 2=临时）
-        //         pFuncInfo->HookStatus = 0;
-        //
-        //         return EXCEPTION_CONTINUE_EXECUTION;
-        //     }
-        // }
+        // 异常触发地址即为设置断点的地址
+        uintptr_t HookedFunc = (uintptr_t)ExceptionInfo->ExceptionRecord->ExceptionAddress;
 
         //将触发异常地址传递给server 获取原始字节
         PipeWrite(&HookedFunc, sizeof(HookedFunc));
+        
         //接收原始首字节
-    }
-    else if (code == STATUS_SINGLE_STEP) {
-        // 无需依赖 RIP 偏移（指令长度可变！）
-        uintptr_t rehookAddr = GetThreadRehookAddr();
-        if (rehookAddr) {
-            // 找回对应函数并重设INT3
-            // for (DWORD i = 0; i < g_FuncCount; i++) {
-            //     PFuncInfo pFuncInfo = (PFuncInfo)(g_FuncList + i * sizeof(FuncInfo));
-            //     if (pFuncInfo->Address == rehookAddr && pFuncInfo->HookStatus == 0) {
-            //         DWORD oldProtect;
-            //         if (!VirtualProtect((LPVOID)pFuncInfo->Address, 1, PAGE_EXECUTE_READWRITE, &oldProtect)) {
-            //             printf("VirtualProtect failed(rehook): %lu\n", GetLastError());
-            //             // 即便失败，也清掉TLS，避免死循环
-            //             SetThreadRehookAddr(0);
-            //             return EXCEPTION_CONTINUE_SEARCH;
-            //         }
-            //         *(BYTE*)pFuncInfo->Address = 0xCC; // 重新写入断点
-            //         FlushInstructionCache(GetCurrentProcess(), (LPCVOID)pFuncInfo->Address, 1);
-            //         DWORD temp;
-            //         VirtualProtect((LPVOID)pFuncInfo->Address, 1, oldProtect, &temp);
-            //
-            //         pFuncInfo->HookStatus = 1;
-            //         SetThreadRehookAddr(0);
-            //
-            //         // （可选）清除TF，通常在引发异常时CPU已清，保持显式更稳妥
-            //         ExceptionInfo->ContextRecord->EFlags &= ~0x100;
-            //
-            //         return EXCEPTION_CONTINUE_EXECUTION;
-            //     }
-            // }
-            // 没找到匹配，也清掉以免反复进入
-            SetThreadRehookAddr(0);
+        BYTE firstAsm = 0;
+        if (PipeRead(&firstAsm, sizeof(firstAsm)) > 0 && firstAsm != 0) {
+            DWORD oldProtect;
+            if (VirtualProtect((LPVOID)HookedFunc, 1, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+                *(BYTE*)HookedFunc = firstAsm;
+                FlushInstructionCache(GetCurrentProcess(), (LPCVOID)HookedFunc, 1);
+                DWORD temp;
+                VirtualProtect((LPVOID)HookedFunc, 1, oldProtect, &temp);
+            }
+
+            SetThreadRehookAddr(HookedFunc);
+            ExceptionInfo->ContextRecord->EFlags |= 0x100; // TF
+
+            // 恢复RIP为函数首地址
+            ExceptionInfo->ContextRecord->Rip = HookedFunc;
             return EXCEPTION_CONTINUE_EXECUTION;
         }
-        // 非我们的单步，交给后续处理
+    }
+    else if (code == STATUS_SINGLE_STEP) {
+        uintptr_t rehookAddr = GetThreadRehookAddr();
+        if (rehookAddr) {
+            DWORD oldProtect;
+            if (VirtualProtect((LPVOID)rehookAddr, 1, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+                *(BYTE*)rehookAddr = 0xCC; // 重新写入断点
+                FlushInstructionCache(GetCurrentProcess(), (LPCVOID)rehookAddr, 1);
+                DWORD temp;
+                VirtualProtect((LPVOID)rehookAddr, 1, oldProtect, &temp);
+            }
+
+            SetThreadRehookAddr(0);
+            ExceptionInfo->ContextRecord->EFlags &= ~0x100; // 清去TF标志
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
     }
 
     return EXCEPTION_CONTINUE_SEARCH;

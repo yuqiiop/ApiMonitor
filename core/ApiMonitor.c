@@ -237,7 +237,7 @@ BOOL InjectDll(DWORD pid, const char* dllPath)
     }
 
     // 等待线程结束
-    // WaitForSingleObject(hThread, INFINITE);
+    WaitForSingleObject(hThread, INFINITE);
 
     // 清理
     DWORD exitCode;
@@ -248,11 +248,11 @@ BOOL InjectDll(DWORD pid, const char* dllPath)
     CloseHandle(hProcess);
 
     if (exitCode == 0) {
-        MessageBox(NULL, L"DLL注入失败!", L"DLL注入结果", MB_ICONERROR | MB_OK);
+        // MessageBox(NULL, L"DLL注入失败!", L"DLL注入结果", MB_ICONERROR | MB_OK);
         return FALSE;
     }
     else {
-        MessageBox(NULL, L"DLL注入成功!", L"DLL注入结果", MB_ICONINFORMATION | MB_OK);
+        // MessageBox(NULL, L"DLL注入成功!", L"DLL注入结果", MB_ICONINFORMATION | MB_OK);
         return TRUE;
     }
 }
@@ -282,6 +282,41 @@ BOOL SetHook(CHAR * DllName, CHAR * FuncName, DWORD pid) {
         pTemp->Next = g_HookList;
         g_HookList = pTemp;
     }
+    return res;
+}
+
+API BOOL UnSetHook(CHAR * DllName, CHAR * FuncName, DWORD pid) {
+    PFuncInfo funcInfo = GetFuncInfo(DllName, FuncName);
+    if (funcInfo == 0 || funcInfo->HookStatus == 0) {
+        return FALSE;
+    }
+
+    HANDLE hProcess = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ, FALSE, pid);
+    if (!hProcess) return FALSE;
+
+    BOOL res = WriteProcessMemory(hProcess, (LPVOID)funcInfo->Address, &funcInfo->FirstAsm, 1, NULL);
+    CloseHandle(hProcess);
+
+    if (res) {
+        funcInfo->HookStatus = 0;
+        
+        PHookList pTemp = g_HookList;
+        PHookList pPrev = NULL;
+        while (pTemp) {
+            if (pTemp->Address == funcInfo->Address) {
+                if (pPrev) {
+                    pPrev->Next = pTemp->Next;
+                } else {
+                    g_HookList = pTemp->Next;
+                }
+                free(pTemp);
+                break;
+            }
+            pPrev = pTemp;
+            pTemp = pTemp->Next;
+        }
+    }
+    
     return res;
 }
 
@@ -316,14 +351,32 @@ PHookList GetHookInfoByAddr(ULONGLONG addr) {
     return 0;
 }
 
-VOID MessageHandle() {
-    char buffer[MAX_PATH] ={0};
+VOID StartMonitor(PROC CallBack) {
+    MessageCallBack = CallBack;
+    
     while (TRUE) {
-        DWORD len = ReadNamePipe(buffer, MAX_PATH);
-        if (len > 0) {
-            MessageBox(NULL, L"收到消息", L"消息", MB_OK);
-            //写回原始字节
-            PFuncInfo funcInfo = GetFuncInfo(buffer, "add");
+        if (WaitNamePipe()) {
+            while (TRUE) {
+                uintptr_t hookedAddr;
+                DWORD len = ReadNamePipe((CHAR*)&hookedAddr, sizeof(hookedAddr));
+                if (len == 0 || len != sizeof(hookedAddr)) break; // failed to read or disconnected
+
+                PHookList pHook = GetHookInfoByAddr(hookedAddr);
+                if (pHook) {
+                    PFuncInfo pFunc = GetFuncInfo(pHook->DllName, pHook->FuncName);
+                    if (pFunc) {
+                        WriteNamePipe((CHAR*)&pFunc->FirstAsm, 1);
+                        if (MessageCallBack) {
+                            ((void (*)(PHookList))MessageCallBack)(pHook);
+                        }
+                    } else {
+                        BYTE zero = 0; WriteNamePipe((CHAR*)&zero, 1);
+                    }
+                } else {
+                    BYTE zero = 0; WriteNamePipe((CHAR*)&zero, 1);
+                }
+            }
+            DisconnectNamedPipe(g_NamePipe);
         }
     }
 }
