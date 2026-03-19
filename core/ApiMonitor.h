@@ -27,6 +27,13 @@ typedef struct _DllInfo {
     struct _DllInfo * Next;
 }DllInfo, *PDllInfo;
 
+typedef struct _HookList {
+    CHAR DllName[64];
+    CHAR FuncName[64];
+    ULONG_PTR Address;
+    struct _HookList * Next;
+} HookList, *PHookList;
+
 extern API PDllInfo g_DllList;
 extern API DWORD g_DllCount;
 
@@ -38,6 +45,22 @@ API BOOL InitProcessInfo();
 API BOOL CleanProcessInfo();
 API BOOL GetNextProcessInfo(WCHAR * info, HICON * hIcon);
 
-
 //module info
 API BOOL InitModuleInfo(DWORD processId);
+
+API PFuncInfo GetFuncInfo(CHAR * DllName, CHAR * FuncName);
+
+//Tools
+API BOOL InjectDll(DWORD pid, const char* dllPath);
+
+//NamePipe
+API BOOL InitNamePipe();
+API BOOL CloseNamePipe();
+API BOOL WaitNamePipe();
+API DWORD WriteNamePipe(CHAR * data, DWORD size);
+API DWORD ReadNamePipe(CHAR * data, DWORD size);
+
+//Hook
+API BOOL SetHook(CHAR * DllName, CHAR * FuncName, DWORD pid);
+
+API PHookList GetHookInfoByAddr(ULONGLONG addr);

@@ -1,41 +1,5 @@
 #include<stdio.h>
 #include "ApiMonitor.h"
-#include <Windows.h>
-void SaveIconAsBitmap(HICON hIcon, const char* outputPath) {
-    ICONINFO iconInfo;
-    GetIconInfo(hIcon, &iconInfo);
-
-    BITMAP bmp;
-    GetObject(iconInfo.hbmColor, sizeof(BITMAP), &bmp);
-
-    // 创建 BITMAPFILEHEADER 和 BITMAPINFOHEADER
-    BITMAPFILEHEADER bmfHeader = {0};
-    BITMAPINFOHEADER bi = {0};
-    bi.biSize = sizeof(BITMAPINFOHEADER);
-    bi.biWidth = bmp.bmWidth;
-    bi.biHeight = bmp.bmHeight;
-    bi.biPlanes = 1;
-    bi.biBitCount = 32; // ARGB
-    bi.biCompression = BI_RGB;
-
-    DWORD dwSize = bmp.bmWidth * bmp.bmHeight * 4; // 32-bit = 4 bytes per pixel
-    BYTE* pBits = malloc(dwSize);
-    GetBitmapBits(iconInfo.hbmColor, dwSize, pBits);
-
-    // 写入 BMP 文件
-    HANDLE hFile = CreateFileA(outputPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (hFile != INVALID_HANDLE_VALUE) {
-        DWORD dwWritten;
-        WriteFile(hFile, &bmfHeader, sizeof(BITMAPFILEHEADER), &dwWritten, NULL);
-        WriteFile(hFile, &bi, sizeof(BITMAPINFOHEADER), &dwWritten, NULL);
-        WriteFile(hFile, pBits, dwSize, &dwWritten, NULL);
-        CloseHandle(hFile);
-    }
-
-    free(pBits);
-    DeleteObject(iconInfo.hbmColor);
-    DeleteObject(iconInfo.hbmMask);
-}
 
 VOID AnalysisFuncInfo() {
     if (!g_DllList) return;
@@ -45,10 +9,11 @@ VOID AnalysisFuncInfo() {
         PFuncInfo pFuncInfo = pTemp->FuncList;
         for (DWORD j = 0; j < pTemp->FuncCount; j++) {
             printf("Func Name : %s\n", pFuncInfo->Name);
-            printf("Func Address : %p\n", pFuncInfo->Address);
+            printf("Func Address : 0x%p\n", pFuncInfo->Address);
             printf("Func First Asm : 0x%02x\n", pFuncInfo->FirstAsm);
             pFuncInfo++;
         }
+        printf("\n");
         pTemp = pTemp->Next;
     }
 }
@@ -57,67 +22,22 @@ int main() {
     DWORD processId;
     scanf_s("%d", &processId);
     InitModuleInfo(processId);
-    AnalysisFuncInfo();
+    // AnalysisFuncInfo();
+    // PFuncInfo Func = GetFuncInfo("ApiMonitorTestDll.dll", "add");
+    SetHook("ApiMonitorTestDll.dll", "add", processId);
+    SetHook("ApiMonitorTestDll.dll", "sub", processId);
+    SetHook("ApiMonitorTestDll.dll", "mul", processId);
+
+    ULONGLONG addr;
+    wprintf(L"Please input address: ");
+    scanf_s("%p", &addr);
+    PHookList pHook = GetHookInfoByAddr(addr);
+    if (pHook) {
+        wprintf(L"Hooked Func Name: %hs\n", pHook->FuncName);
+        wprintf(L"Hooked Dll Name: %hs\n", pHook->DllName);
+    }
+    else {
+        wprintf(L"Not Hooked\n");
+    }
     return 0;
 }
-
-
-
-// 窗口过程函数
-// LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
-//     switch (message) {
-//         case WM_CREATE: {
-//             InitProcessInfo();
-//             break;
-//         }
-//         case WM_PAINT: {
-//             PAINTSTRUCT ps;
-//             HDC hdc = BeginPaint(hWnd, &ps);
-//             WCHAR info[256] = {0};
-//             HICON hIcon = NULL;
-//             while (GetNextProcessInfo(info, &hIcon)) {
-//                 if (hIcon) {
-//                     wprintf(L"%ls\n", info);
-//                     // SaveIconAsBitmap(hIcon, "icon.bmp");
-//                     DrawIcon(hdc, 50, 50, hIcon);
-//                     DestroyIcon(hIcon); // 释放图标资源
-//                     break;
-//                 }
-//             }
-//
-//             EndPaint(hWnd, &ps);
-//             break;
-//         }
-//         case WM_DESTROY:
-//             CleanProcessInfo();
-//             PostQuitMessage(0);
-//             break;
-//         default:
-//             return DefWindowProc(hWnd, message, wParam, lParam);
-//     }
-//     return 0;
-// }
-//
-// int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
-//     // 注册窗口类
-//     WNDCLASS wc = {0};
-//     wc.lpfnWndProc = WndProc;
-//     wc.hInstance = hInstance;
-//     wc.lpszClassName = "MyWindowClass";
-//     RegisterClass(&wc);
-//
-//     // 创建窗口
-//     HWND hWnd = CreateWindow("MyWindowClass", "Icon Display Example",
-//                              WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
-//                              400, 300, NULL, NULL, hInstance, NULL);
-//     ShowWindow(hWnd, nCmdShow);
-//
-//     // 消息循环
-//     MSG msg;
-//     while (GetMessage(&msg, NULL, 0, 0)) {
-//         TranslateMessage(&msg);
-//         DispatchMessage(&msg);
-//     }
-//
-//     return (int)msg.wParam;
-// }
