@@ -1,9 +1,9 @@
 #include <Windows.h>
-#include<stdio.h>
 
 #define PipeName L"\\\\.\\pipe\\YuiiiTest"
 
 HANDLE NamePipe = NULL;
+PVOID g_VectoredHandler = NULL;
 
 static DWORD g_TlsRehookSlot = TLS_OUT_OF_INDEXES;
 static __forceinline void SetThreadRehookAddr(uintptr_t addr) {
@@ -67,7 +67,7 @@ VOID DLlInit() {
     pNtWriteFile = (PNT_WRITE_FILE)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtWriteFile");
     g_TlsRehookSlot = TlsAlloc();
     ConnectNamePipe();
-    AddVectoredExceptionHandler(1, MY_VECTORED_EXCEPTION_HANDLER);
+    g_VectoredHandler = AddVectoredExceptionHandler(1, MY_VECTORED_EXCEPTION_HANDLER);
 }
 
 LONG NTAPI MY_VECTORED_EXCEPTION_HANDLER(PEXCEPTION_POINTERS ExceptionInfo) {
@@ -79,7 +79,7 @@ LONG NTAPI MY_VECTORED_EXCEPTION_HANDLER(PEXCEPTION_POINTERS ExceptionInfo) {
 
         //将触发异常地址传递给server 获取原始字节
         PipeWrite(&HookedFunc, sizeof(HookedFunc));
-        
+
         //接收原始首字节
         BYTE firstAsm = 0;
         if (PipeRead(&firstAsm, sizeof(firstAsm)) > 0 && firstAsm != 0) {
@@ -131,7 +131,18 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
             // PipeWrite(buffer, strlen(buffer) + 1);
             break;
         case DLL_PROCESS_DETACH:
-            // 在这里可以恢复钩子
+            if (g_VectoredHandler) {
+                RemoveVectoredExceptionHandler(g_VectoredHandler);
+                g_VectoredHandler = NULL;
+            }
+            if (NamePipe && NamePipe != INVALID_HANDLE_VALUE) {
+                CloseHandle(NamePipe);
+                NamePipe = NULL;
+            }
+            if (g_TlsRehookSlot != TLS_OUT_OF_INDEXES) {
+                TlsFree(g_TlsRehookSlot);
+                g_TlsRehookSlot = TLS_OUT_OF_INDEXES;
+            }
             break;
         default:
             break;

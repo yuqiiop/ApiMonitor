@@ -31,6 +31,7 @@ typedef struct _HookList {
     CHAR DllName[64];
     CHAR FuncName[64];
     ULONG_PTR Address;
+    BYTE FirstAsm;
     struct _HookList * Next;
 } HookList, *PHookList;
 
@@ -53,6 +54,7 @@ API PFuncInfo GetFuncInfo(CHAR * DllName, CHAR * FuncName);
 
 //Tools
 API BOOL InjectDll(DWORD pid, const char* dllPath);
+API BOOL FreeDll(DWORD pid, const char* dllName);
 
 //NamePipe
 API BOOL InitNamePipe();
@@ -66,3 +68,7 @@ API BOOL SetHook(CHAR * DllName, CHAR * FuncName, DWORD pid);
 API BOOL UnSetHook(CHAR * DllName, CHAR * FuncName, DWORD pid);
 
 API PHookList GetHookInfoByAddr(ULONGLONG addr);
+
+//Stop Monitor
+API BOOL UnHookAll(DWORD pid);
+API BOOL StopMonitor(DWORD pid, const char* dllName);

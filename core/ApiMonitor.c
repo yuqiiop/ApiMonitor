@@ -101,13 +101,18 @@ BOOL InitProcessInfo() {
 }
 //清理系统快照信息
 BOOL CleanProcessInfo(){
-    CloseHandle(snap);
-    return TRUE;
+    if (snap != INVALID_HANDLE_VALUE && snap != NULL) {
+        BOOL result = CloseHandle(snap);
+        snap = INVALID_HANDLE_VALUE;
+        return result;
+    }
+    return FALSE;
 }
 //从系统进程快照中获取下一个进程的信息和图标
 BOOL GetNextProcessInfo(WCHAR * info, HICON * hIcon){
     if (!Process32Next(snap, &pe32)) {
         CloseHandle(snap);
+        snap = INVALID_HANDLE_VALUE;
         return FALSE;
     }
 
@@ -133,13 +138,47 @@ BOOL GetNextProcessInfo(WCHAR * info, HICON * hIcon){
     swprintf(info, 256, L"Process name ::: %ls, Process ID ::: %d, Full Path :: %ls", pe32.szExeFile, pe32.th32ProcessID, exePath);
     return TRUE;
 }
+
+// 释放模块链表内存
+static VOID FreeDllList() {
+    PDllInfo node = g_DllList;
+    while (node) {
+        PDllInfo next = node->Next;
+        if (node->FuncList) {
+            free(node->FuncList);
+        }
+        free(node);
+        node = next;
+    }
+    g_DllList = NULL;
+    g_DllCount = 0;
+}
 //通过模块基地址获取PDllInfo信息
 BOOL GetProcByAddrBase(ULONGLONG buffer, PDllInfo pDllInfo, ULONGLONG addrBase) {
-    if (!buffer) return FALSE;
+    if (!buffer || !pDllInfo) return FALSE;
+
+    // 初始化默认值
+    pDllInfo->FuncCount = 0;
+    pDllInfo->FuncList = NULL;
 
     PIMAGE_DOS_HEADER pDosHeader = (PIMAGE_DOS_HEADER)buffer;
 
+    // 检查 DOS 签名
+    if (pDosHeader->e_magic != IMAGE_DOS_SIGNATURE) {
+        return FALSE;
+    }
+
     PIMAGE_NT_HEADERS pNtHeader = (PIMAGE_NT_HEADERS)(buffer + pDosHeader->e_lfanew);
+
+    // 检查 NT 签名
+    if (pNtHeader->Signature != IMAGE_NT_SIGNATURE) {
+        return FALSE;
+    }
+
+    //判断是否有导出表
+    if (pNtHeader->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress == 0) {
+        return FALSE;
+    }
 
     IMAGE_DATA_DIRECTORY Export = pNtHeader->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
 
@@ -149,13 +188,18 @@ BOOL GetProcByAddrBase(ULONGLONG buffer, PDllInfo pDllInfo, ULONGLONG addrBase) 
     PWORD  PAONO = (PWORD )(buffer + pExport->AddressOfNameOrdinals);
 
     pDllInfo->FuncCount = pExport->NumberOfNames;
-    pDllInfo->FuncList = malloc(pExport->NumberOfNames * sizeof(FuncInfo));
+    pDllInfo->FuncList = calloc(pExport->NumberOfNames, sizeof(FuncInfo));
+    if (!pDllInfo->FuncList) {
+        pDllInfo->FuncCount = 0;
+        return FALSE;
+    }
 
     for (DWORD i = 0; i < pExport->NumberOfNames; i++) {
         PFuncInfo pFuncInfo = (PFuncInfo)(pDllInfo->FuncList + i);
-        strcpy(pFuncInfo->Name, (char*)(buffer + PAON[i]));               // 名称
+        strncpy(pFuncInfo->Name, (char*)(buffer + PAON[i]), 63);  // 安全拷贝，防止溢出
+        pFuncInfo->Name[63] = '\0';  // 确保以 null 结尾
         pFuncInfo->Address   = (ULONG_PTR)(addrBase + PAOF[PAONO[i]]);      // 地址
-        pFuncInfo->FirstAsm  = *(BYTE*)(buffer + PAOF[PAONO[i]]);                  // 首字节
+        pFuncInfo->FirstAsm  = *(BYTE*)(buffer + PAOF[PAONO[i]]);           // 首字节
         pFuncInfo->HookStatus = 0;
     }
 
@@ -164,30 +208,87 @@ BOOL GetProcByAddrBase(ULONGLONG buffer, PDllInfo pDllInfo, ULONGLONG addrBase) 
 //初始化每个模块信息到链表
 BOOL InitModuleInfo(DWORD processId) {
     ULONG_PTR * buf;
-    PDllInfo pTemp = g_DllList;
     HANDLE hProcess = OpenProcess(PROCESS_ALL_ACCESS, FALSE, processId);
+    if (!hProcess) {
+        return FALSE;
+    }
+
     me32.dwSize = sizeof(MODULEENTRY32);
     snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, processId);
     if (snap == INVALID_HANDLE_VALUE) {
+        CloseHandle(hProcess);
         return FALSE;
     }
+
     if (!Module32First(snap, &me32)) {
         CloseHandle(snap);
+        CloseHandle(hProcess);
         return FALSE;
     }
-    while (Module32Next(snap, &me32)) {
+
+    // 释放之前的链表内存，防止内存泄漏和悬空指针
+    FreeDllList();
+
+    // 分配第一个节点
+    g_DllList = calloc(1, sizeof(DllInfo));
+    if (!g_DllList) {
+        CloseHandle(snap);
+        CloseHandle(hProcess);
+        return FALSE;
+    }
+
+    PDllInfo pTemp = g_DllList;
+    g_DllCount = 0;
+
+    do {
         buf = malloc(me32.modBaseSize);
-        ReadProcessMemory(hProcess, me32.modBaseAddr, buf, me32.modBaseSize, NULL);
+        if (!buf) {
+            if (Module32Next(snap, &me32)) {
+                pTemp->Next = calloc(1, sizeof(DllInfo));
+                if (!pTemp->Next) break;
+                pTemp = pTemp->Next;
+                continue;
+            } else {
+                break;
+            }
+        }
+
+        if (!ReadProcessMemory(hProcess, me32.modBaseAddr, buf, me32.modBaseSize, NULL)) {
+            free(buf);
+            if (Module32Next(snap, &me32)) {
+                pTemp->Next = calloc(1, sizeof(DllInfo));
+                if (!pTemp->Next) break;
+                pTemp = pTemp->Next;
+                continue;
+            } else {
+                break;
+            }
+        }
+
         pTemp->BaseAddr = (ULONG_PTR)me32.modBaseAddr;
         pTemp->Size = me32.modBaseSize;
         wcscpy(pTemp->Name, me32.szModule);
-        pTemp->Next = malloc(sizeof(DllInfo));
+
         GetProcByAddrBase((ULONG_PTR)buf, pTemp, (ULONGLONG)me32.modBaseAddr);
-        pTemp = pTemp->Next;
-        g_DllCount++;
+
         free(buf);
-    }
+        g_DllCount++;
+
+        // 为下一个模块预分配节点
+        if (Module32Next(snap, &me32)) {
+            pTemp->Next = calloc(1, sizeof(DllInfo));
+            if (!pTemp->Next) {
+                break;
+            }
+            pTemp = pTemp->Next;
+        } else {
+            pTemp->Next = NULL;  // 最后一个节点的 Next 设为 NULL
+            break;
+        }
+    } while (TRUE);
+
     CloseHandle(snap);
+    CloseHandle(hProcess);
     return TRUE;
 }
 //注入dll到目标进程
@@ -256,11 +357,88 @@ BOOL InjectDll(DWORD pid, const char* dllPath)
         return TRUE;
     }
 }
+
+BOOL FreeDll(DWORD pid, const char* dllName) {
+    MODULEENTRY32 moduleEntry = { 0 };
+    HANDLE moduleSnap = INVALID_HANDLE_VALUE;
+    HMODULE hRemoteModule = NULL;
+    WCHAR dllNameWide[MAX_PATH] = { 0 };
+
+    HANDLE hProcess = OpenProcess(PROCESS_ALL_ACCESS, FALSE, pid);
+    if (!hProcess) {
+        MessageBox(NULL, L"OpenProcess failed!", L"DLL注入错误", MB_ICONERROR | MB_OK);
+        return FALSE;
+    }
+
+    // 获取FreeLibraryA地址
+    LPTHREAD_START_ROUTINE pFreeLibrary = (LPTHREAD_START_ROUTINE)GetProcAddress(GetModuleHandle(L"kernel32.dll"), "FreeLibrary");
+    if (pFreeLibrary == NULL) {
+        CloseHandle(hProcess);
+        MessageBox(NULL, L"GetProcAddress failed!", L"DLL注入错误", MB_ICONERROR | MB_OK);
+        return FALSE;
+    }
+
+    if (MultiByteToWideChar(CP_ACP, 0, dllName, -1, dllNameWide, MAX_PATH) == 0) {
+        CloseHandle(hProcess);
+        MessageBox(NULL, L"MultiByteToWideChar failed!", L"DLL注入错误", MB_ICONERROR | MB_OK);
+        return FALSE;
+    }
+
+    moduleEntry.dwSize = sizeof(moduleEntry);
+    moduleSnap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
+    if (moduleSnap == INVALID_HANDLE_VALUE) {
+        CloseHandle(hProcess);
+        MessageBox(NULL, L"CreateToolhelp32Snapshot failed!", L"DLL注入错误", MB_ICONERROR | MB_OK);
+        return FALSE;
+    }
+
+    if (Module32First(moduleSnap, &moduleEntry)) {
+        do {
+            if (_wcsicmp(moduleEntry.szModule, dllNameWide) == 0) {
+                hRemoteModule = moduleEntry.hModule;
+                break;
+            }
+        } while (Module32Next(moduleSnap, &moduleEntry));
+    }
+    CloseHandle(moduleSnap);
+
+    if (hRemoteModule == NULL) {
+        CloseHandle(hProcess);
+        MessageBox(NULL, L"Target module not found!", L"DLL注入错误", MB_ICONERROR | MB_OK);
+        return FALSE;
+    }
+
+    // 创建远程线程
+    HANDLE hThread = CreateRemoteThread(hProcess, NULL, 0, pFreeLibrary, hRemoteModule, 0, NULL);
+    if (!hThread)
+    {
+        CloseHandle(hProcess);
+        MessageBox(NULL, L"CreateRemoteThread failed!", L"DLL注入错误", MB_ICONERROR | MB_OK);
+        return FALSE;
+    }
+
+    // 等待线程结束
+    WaitForSingleObject(hThread, INFINITE);
+    DWORD exitCode = 0;
+    GetExitCodeThread(hThread, &exitCode);
+    CloseHandle(hThread);
+    CloseHandle(hProcess);
+    return exitCode != 0;
+}
+
 BOOL Int3Hook(ULONGLONG addr, DWORD pid) {
     HANDLE hProcess = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ, FALSE, pid);
     if (!hProcess) return FALSE;
     BYTE int3 = 0xCC;
+    DWORD oldProtect = 0;
+    BOOL protectOk = VirtualProtectEx(hProcess, (LPVOID)addr, 1, PAGE_EXECUTE_READWRITE, &oldProtect);
+    if (!protectOk) {
+        CloseHandle(hProcess);
+        return FALSE;
+    }
     BOOL res = WriteProcessMemory(hProcess, (LPVOID)addr, &int3, 1, NULL);
+    DWORD tmp = 0;
+    VirtualProtectEx(hProcess, (LPVOID)addr, 1, oldProtect, &tmp);
 
     CloseHandle(hProcess);
     return res;
@@ -272,13 +450,21 @@ BOOL SetHook(CHAR * DllName, CHAR * FuncName, DWORD pid) {
     if (funcInfo == 0) {
         return FALSE;
     }
+    if (funcInfo->HookStatus != 0) {
+        return TRUE;
+    }
     BOOL res = Int3Hook(funcInfo->Address, pid);
     if (res) {
         funcInfo->HookStatus = 1;
         PHookList pTemp = malloc(sizeof(HookList));
+        if (!pTemp) {
+            funcInfo->HookStatus = 0;
+            return FALSE;
+        }
         pTemp->Address = funcInfo->Address;
         memcpy(pTemp->DllName, DllName, 64);
         memcpy(pTemp->FuncName, FuncName, 64);
+        pTemp->FirstAsm = funcInfo->FirstAsm;
         pTemp->Next = g_HookList;
         g_HookList = pTemp;
     }
@@ -287,14 +473,26 @@ BOOL SetHook(CHAR * DllName, CHAR * FuncName, DWORD pid) {
 
 API BOOL UnSetHook(CHAR * DllName, CHAR * FuncName, DWORD pid) {
     PFuncInfo funcInfo = GetFuncInfo(DllName, FuncName);
-    if (funcInfo == 0 || funcInfo->HookStatus == 0) {
+    if (funcInfo == 0) {
         return FALSE;
+    }
+    if (funcInfo->HookStatus == 0) {
+        return TRUE;
     }
 
     HANDLE hProcess = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ, FALSE, pid);
     if (!hProcess) return FALSE;
 
+    DWORD oldProtect = 0;
+    BOOL protectOk = VirtualProtectEx(hProcess, (LPVOID)funcInfo->Address, 1, PAGE_EXECUTE_READWRITE, &oldProtect);
+    if (!protectOk) {
+        CloseHandle(hProcess);
+        return FALSE;
+    }
     BOOL res = WriteProcessMemory(hProcess, (LPVOID)funcInfo->Address, &funcInfo->FirstAsm, 1, NULL);
+    FlushInstructionCache(hProcess, (LPCVOID)funcInfo->Address, 1);
+    DWORD tmp = 0;
+    VirtualProtectEx(hProcess, (LPVOID)funcInfo->Address, 1, oldProtect, &tmp);
     CloseHandle(hProcess);
 
     if (res) {
@@ -320,16 +518,64 @@ API BOOL UnSetHook(CHAR * DllName, CHAR * FuncName, DWORD pid) {
     return res;
 }
 
+API BOOL UnHookAll(DWORD pid) {
+    HANDLE hProcess = NULL;
+    PHookList current = NULL;
+
+    if (g_HookList == NULL) {
+        return TRUE;
+    }
+
+    hProcess = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ, FALSE, pid);
+    if (!hProcess) {
+        return FALSE;
+    }
+
+    current = g_HookList;
+    while (current) {
+        PHookList next = current->Next;
+        DWORD oldProtect = 0;
+        if (VirtualProtectEx(hProcess, (LPVOID)current->Address, 1, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+            DWORD tmp = 0;
+            WriteProcessMemory(hProcess, (LPVOID)current->Address, &current->FirstAsm, 1, NULL);
+            FlushInstructionCache(hProcess, (LPCVOID)current->Address, 1);
+            VirtualProtectEx(hProcess, (LPVOID)current->Address, 1, oldProtect, &tmp);
+        }
+
+        PFuncInfo funcInfo = GetFuncInfo(current->DllName, current->FuncName);
+        if (funcInfo) {
+            funcInfo->HookStatus = 0;
+        }
+
+        free(current);
+        current = next;
+    }
+
+    g_HookList = NULL;
+    CloseHandle(hProcess);
+    return TRUE;
+}
+
+API BOOL StopMonitor(DWORD pid, const char* dllName) {
+    const char* targetDll = dllName ? dllName : "InjectDll.dll";
+    if (!UnHookAll(pid)) {
+        return FALSE;
+    }
+    return FreeDll(pid, targetDll);
+}
+
 PFuncInfo GetFuncInfo(CHAR * DllName, CHAR * FuncName) {
     PDllInfo pTemp = g_DllList;
     int wideLen = MultiByteToWideChar(CP_ACP, 0, DllName, -1, NULL, 0);
     WCHAR* wideStr = malloc(wideLen * sizeof(wchar_t));
-    MultiByteToWideChar(CP_ACP, 0, DllName, -1, wideStr, MAX_PATH);
+    if (!wideStr) return 0;
+    MultiByteToWideChar(CP_ACP, 0, DllName, -1, wideStr, wideLen);
     for (DWORD i = 0; i < g_DllCount; i++) {
         if (wcscmp(pTemp->Name, wideStr) == 0) {
             PFuncInfo pFuncInfo = pTemp->FuncList;
             for (DWORD j = 0; j < pTemp->FuncCount; j++) {
                 if (strcmp(pFuncInfo->Name, FuncName) == 0) {
+                    free(wideStr);
                     return pFuncInfo;
                 }
                 pFuncInfo++;
@@ -337,6 +583,7 @@ PFuncInfo GetFuncInfo(CHAR * DllName, CHAR * FuncName) {
         }
         pTemp = pTemp->Next;
     }
+    free(wideStr);
     return 0;
 }
 
@@ -356,26 +603,60 @@ VOID StartMonitor(PROC CallBack) {
     
     while (TRUE) {
         if (WaitNamePipe()) {
+
             while (TRUE) {
                 uintptr_t hookedAddr;
-                DWORD len = ReadNamePipe((CHAR*)&hookedAddr, sizeof(hookedAddr));
-                if (len == 0 || len != sizeof(hookedAddr)) break; // failed to read or disconnected
+                DWORD len = 0;
+
+                // 在 Windows 中，如果客户端关闭了句柄，ReadFile 会返回 FALSE
+                len = ReadNamePipe((CHAR*)&hookedAddr, sizeof(hookedAddr));
+
+                if (len == 0) {
+                    DWORD err = GetLastError();
+                    if (err == ERROR_BROKEN_PIPE) {
+                        // 情况 A: 客户端正常关闭了管道
+                        OutputDebugString(L"Client disconnected (Broken pipe).\n");
+                    } else if (err == ERROR_NO_DATA) {
+                        // 情况 B: 客户端关闭了它的写入端
+                        OutputDebugString(L"Client closing pipe.\n");
+                    } else {
+                        // 情况 C: 其他错误（如管道被占用、内存错误等）
+                        OutputDebugString(L"Pipe read error.\n");
+                    }
+                    break;
+                }
+
+                if (len != sizeof(hookedAddr)) {
+                    // 数据包大小不匹配
+                    break;
+                }
 
                 PHookList pHook = GetHookInfoByAddr(hookedAddr);
+                BOOL writeSuccess = FALSE;
+
                 if (pHook) {
                     PFuncInfo pFunc = GetFuncInfo(pHook->DllName, pHook->FuncName);
                     if (pFunc) {
-                        WriteNamePipe((CHAR*)&pFunc->FirstAsm, 1);
+                        writeSuccess = WriteNamePipe((CHAR*)&pFunc->FirstAsm, 1);
                         if (MessageCallBack) {
                             ((void (*)(PHookList))MessageCallBack)(pHook);
                         }
                     } else {
-                        BYTE zero = 0; WriteNamePipe((CHAR*)&zero, 1);
+                        BYTE zero = 0;
+                        writeSuccess = WriteNamePipe((CHAR*)&zero, 1);
                     }
                 } else {
-                    BYTE zero = 0; WriteNamePipe((CHAR*)&zero, 1);
+                    BYTE zero = 0;
+                    writeSuccess = WriteNamePipe((CHAR*)&zero, 1);
+                }
+
+                if (!writeSuccess) {
+                    if (GetLastError() == ERROR_NO_DATA || GetLastError() == ERROR_BROKEN_PIPE) {
+                        break;
+                    }
                 }
             }
+
             DisconnectNamedPipe(g_NamePipe);
         }
     }
@@ -387,9 +668,9 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
     switch (ul_reason_for_call)
     {
         case DLL_PROCESS_ATTACH:
-            g_DllList = malloc(sizeof(DllInfo));
+            g_DllList = calloc(1, sizeof(DllInfo));  // 使用 calloc 初始化为 0
+            if (!g_DllList) return FALSE;
             InitNamePipe();
-
             break;
         case DLL_PROCESS_DETACH:
             // 在这里可以恢复钩子
