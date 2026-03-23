@@ -528,7 +528,7 @@ API BOOL UnHookAll(DWORD pid) {
 
     hProcess = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ, FALSE, pid);
     if (!hProcess) {
-        return FALSE;
+        return TRUE;
     }
 
     current = g_HookList;

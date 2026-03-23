@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
-project(ApiMonitor LANGUAGES C CXX)
+project(ApiMonitor LANGUAGES C CXX ASM_MASM)
 
-add_compile_options("/utf-8")
+add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/utf-8>")
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_CXX_STANDARD 17)
@@ -23,7 +23,10 @@ add_executable(ApiMonitorTest
 )
 
 add_executable(CliTest core/cliTest.c)
-add_library(InjectDll SHARED core/InjectDll.c)
+add_library(InjectDll SHARED
+        core/InjectDll.c
+        core/syscalls_rw.c
+        core/syscalls_rw_-asm.x64.asm)
 
 add_executable(ApiMonitorQtUI
         ui/main.cpp

@@ -1,4 +1,5 @@
 #include <Windows.h>
+#include "SysWhispersMini.h"
 
 #define PipeName L"\\\\.\\pipe\\YuiiiTest"
 
@@ -13,14 +14,6 @@ static __forceinline uintptr_t GetThreadRehookAddr() {
     if (g_TlsRehookSlot == TLS_OUT_OF_INDEXES) return 0;
     return (uintptr_t)TlsGetValue(g_TlsRehookSlot);
 }
-
-#include <winternl.h>
-
-typedef NTSTATUS (NTAPI *PNT_READ_FILE)(HANDLE, HANDLE, PIO_APC_ROUTINE, PVOID, PIO_STATUS_BLOCK, PVOID, ULONG, PLARGE_INTEGER, PULONG);
-typedef NTSTATUS (NTAPI *PNT_WRITE_FILE)(HANDLE, HANDLE, PIO_APC_ROUTINE, PVOID, PIO_STATUS_BLOCK, PVOID, ULONG, PLARGE_INTEGER, PULONG);
-
-static PNT_READ_FILE pNtReadFile = NULL;
-static PNT_WRITE_FILE pNtWriteFile = NULL;
 
 BOOL ConnectNamePipe() {
     if (NamePipe) {
@@ -43,18 +36,18 @@ BOOL ConnectNamePipe() {
 }
 
 DWORD PipeRead(PVOID buffer, DWORD size) {
-    IO_STATUS_BLOCK ioStatus;
-    NTSTATUS status = pNtReadFile(NamePipe, NULL, NULL, NULL, &ioStatus, buffer, size, NULL, NULL);
-    if (status != 0) {
+    IO_STATUS_BLOCK ioStatus = { 0 };
+    NTSTATUS status = Sw3NtReadFile(NamePipe, NULL, NULL, NULL, &ioStatus, buffer, size, NULL, NULL);
+    if (!NT_SUCCESS(status)) {
         return FALSE;
     }
     return (DWORD)ioStatus.Information;
 }
 
 DWORD PipeWrite(PVOID buffer, DWORD size) {
-    IO_STATUS_BLOCK ioStatus;
-    NTSTATUS status = pNtWriteFile(NamePipe, NULL, NULL, NULL, &ioStatus, buffer, size, NULL, NULL);
-    if (status != 0) {
+    IO_STATUS_BLOCK ioStatus = { 0 };
+    NTSTATUS status = Sw3NtWriteFile(NamePipe, NULL, NULL, NULL, &ioStatus, buffer, size, NULL, NULL);
+    if (!NT_SUCCESS(status)) {
         return FALSE;
     }
     return (DWORD)ioStatus.Information;
@@ -63,8 +56,6 @@ DWORD PipeWrite(PVOID buffer, DWORD size) {
 LONG NTAPI MY_VECTORED_EXCEPTION_HANDLER(PEXCEPTION_POINTERS ExceptionInfo);
 
 VOID DLlInit() {
-    pNtReadFile = (PNT_READ_FILE)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtReadFile");
-    pNtWriteFile = (PNT_WRITE_FILE)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtWriteFile");
     g_TlsRehookSlot = TlsAlloc();
     ConnectNamePipe();
     g_VectoredHandler = AddVectoredExceptionHandler(1, MY_VECTORED_EXCEPTION_HANDLER);
