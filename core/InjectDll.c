@@ -1,5 +1,5 @@
 #include <Windows.h>
-#include "SysWhispersMini.h"
+#include "syscalls_rw.h"
 
 #define PipeName L"\\\\.\\pipe\\YuiiiTest"
 
@@ -38,7 +38,7 @@ BOOL ConnectNamePipe() {
 DWORD PipeRead(PVOID buffer, DWORD size) {
     IO_STATUS_BLOCK ioStatus = { 0 };
     NTSTATUS status = Sw3NtReadFile(NamePipe, NULL, NULL, NULL, &ioStatus, buffer, size, NULL, NULL);
-    if (!NT_SUCCESS(status)) {
+    if (status < 0) {
         return FALSE;
     }
     return (DWORD)ioStatus.Information;
@@ -47,7 +47,7 @@ DWORD PipeRead(PVOID buffer, DWORD size) {
 DWORD PipeWrite(PVOID buffer, DWORD size) {
     IO_STATUS_BLOCK ioStatus = { 0 };
     NTSTATUS status = Sw3NtWriteFile(NamePipe, NULL, NULL, NULL, &ioStatus, buffer, size, NULL, NULL);
-    if (!NT_SUCCESS(status)) {
+    if (status < 0) {
         return FALSE;
     }
     return (DWORD)ioStatus.Information;

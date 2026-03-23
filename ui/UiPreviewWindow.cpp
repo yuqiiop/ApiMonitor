@@ -427,9 +427,7 @@ void UiPreviewWindow::wireSignals() {
         if (!ok) {
             return;
         }
-        qInfo() << "[UI] 选择进程:" << nameItem->text() << "PID=" << selectedPid;
         if (bridge_.monitorStarted() && currentPid_ != 0 && selectedPid != currentPid_) {
-            qWarning() << "[UI] 监控已启动，拦截切换进程。当前PID=" << currentPid_ << "目标PID=" << selectedPid;
             showPrompt(PromptKind::Info, QStringLiteral("目标已锁定"),
                        QStringLiteral("当前进程仍在监控中，请先点击“取消监控当前进程”再切换目标。"));
             const int lockedRow = findProcessRowByPid(currentPid_);
